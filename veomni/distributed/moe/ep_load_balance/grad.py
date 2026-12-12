@@ -38,20 +38,27 @@ class _PendingOrderedWeightGrad:
 
     Construction submits the first stage without waiting for its communication.
     The caller must invoke ``wait`` before consuming the gradient, including on
-    error paths after independent work. Subsequent waits are harmless.
+    error paths after independent work. Subsequent waits preserve the outcome.
     """
 
     def __init__(self, stages):
         self._stages = stages
         self._pending = next(stages, None)
+        self._failure: Exception | None = None
         if self._pending is None:
             self._stages = None
 
     def wait(self):
-        while self._pending is not None:
-            for work in self._pending:
-                work.wait()
-            self._pending = next(self._stages, None)
+        if self._failure is not None:
+            raise self._failure
+        try:
+            while self._pending is not None:
+                for work in self._pending:
+                    work.wait()
+                self._pending = next(self._stages, None)
+        except Exception as exc:
+            self._failure = exc
+            raise
         self._stages = None
 
 

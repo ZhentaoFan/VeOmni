@@ -127,3 +127,23 @@ def test_pending_handle_retains_operands_and_waits_once():
     gc.collect()
     assert reference() is None
     assert events == ["submitted_empty_stage", "independent_dx", "submitted_next_stage", "wait", "suffix"]
+
+
+def test_pending_handle_preserves_stage_failure():
+    events = []
+
+    class Work:
+        def wait(self):
+            events.append("wait")
+
+    def stages():
+        yield [Work()]
+        raise RuntimeError("owner suffix launch failed")
+
+    pending = ep_grad._PendingOrderedWeightGrad(stages())
+    with pytest.raises(RuntimeError, match="owner suffix launch failed") as first:
+        pending.wait()
+    with pytest.raises(RuntimeError, match="owner suffix launch failed") as second:
+        pending.wait()
+    assert first.value is second.value
+    assert events == ["wait"]

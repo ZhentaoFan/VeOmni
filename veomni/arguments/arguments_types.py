@@ -1160,6 +1160,10 @@ class MoEEPBalanceConfig:
             raise ValueError(
                 "train.moe_ep_load_balance.enabled requires model.accelerator.fsdp_config.fsdp_mode='fsdp2'."
             )
+        if accelerator.fsdp_config.extra_parallel_only:
+            raise ValueError(
+                "train.moe_ep_load_balance.enabled requires FSDP2 wrapping (fsdp_config.extra_parallel_only=False)."
+            )
         if accelerator.dp_replicate_size != 1:
             raise ValueError(
                 "train.moe_ep_load_balance.enabled requires resolved "

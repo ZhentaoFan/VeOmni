@@ -629,7 +629,7 @@ def test_accelerator_pool_waits_for_every_stream_before_reuse(monkeypatch):
         assert torch.equal(result, torch.full_like(reference, 7))
 
 
-def test_accelerator_eviction_preserves_allocator_stream_ownership():
+def test_accelerator_eviction_preserves_allocator_stream_ownership(monkeypatch):
     from veomni.utils.device import (
         IS_CUDA_AVAILABLE,
         IS_NPU_AVAILABLE,
@@ -648,12 +648,23 @@ def test_accelerator_eviction_preserves_allocator_stream_ownership():
         lease = pool.acquire(reference, reference.shape)
         lease.tensor.fill_(7)
     consumer_stream.wait_stream(allocation_stream)
+    registrations = []
+    record_stream = torch.Tensor.record_stream
+    tensor_id = id(lease.tensor)
+
+    def record(tensor, stream):
+        record_stream(tensor, stream)
+        registrations.append((id(tensor), stream))
+
     with api.stream(consumer_stream):
         delay = torch.ones((512, 512), device=reference.device)
         for _ in range(16):
             delay = delay @ delay
         result = lease.tensor.clone()
-        lease.record_use()
+        with monkeypatch.context() as patch:
+            patch.setattr(torch.Tensor, "record_stream", record)
+            lease.record_use()
+    assert registrations == [(tensor_id, consumer_stream)]
     lease.release()
     with api.stream(allocation_stream):
         # Repeated same-sized allocations pressure the freed storage's bin.

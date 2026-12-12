@@ -330,6 +330,13 @@ def _gloo_plan_worker(rank: int, world_size: int, rendezvous: str) -> None:
         expected = torch.full_like(selected, 3) if rank == 0 else torch.zeros_like(selected)
         assert torch.equal(plan.selected_physical_experts, expected)
         assert plan.input_splits == ((0, 8) if rank == 0 else (8, 0))
+        with pytest.raises(TypeError if rank == 0 else ValueError):
+            build_ep_balance_plan(
+                selected_experts=None if rank == 0 else selected,
+                num_experts=2,
+                ep_group=dist.group.WORLD,
+                max_replicas_per_rank=1,
+            )
     finally:
         dist.destroy_process_group()
 

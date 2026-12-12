@@ -20,6 +20,7 @@ import torch
 import torch.distributed as dist
 from torch import nn
 
+from ....utils.device import get_device_type
 from ...parallel_state import get_parallel_state
 from ..comm import batch_ep_p2p
 from .buffer import ReplicaBufferLease, ReplicaBufferPool
@@ -53,7 +54,7 @@ class EPBalancePlan:
     replicas: tuple[ExpertReplica, ...]
     rank_loads_before: tuple[int, ...]
     rank_loads_after: tuple[int, ...]
-    # Original CPU physical and logical IDs for the NPU Memory alias path.
+    # CPU routes for dispatch validation and the NPU Memory alias path.
     _host_routing: tuple[torch.Tensor, torch.Tensor] | None = field(default=None, repr=False, compare=False)
 
 
@@ -725,8 +726,12 @@ def build_ep_balance_plan(
     _retain_host_routing: bool = False,
 ) -> EPBalancePlan:
     """Gather the current EP histogram and build this rank's physical alias plan."""
+    if ep_group is None:
+        raise ValueError("build_ep_balance_plan requires a real expert-parallel process group.")
     if not isinstance(selected_experts, torch.Tensor):
-        raise TypeError("selected_experts must be a torch.Tensor.")
+        _input_error = TypeError("selected_experts must be a torch.Tensor.")
+        device = "cpu" if dist.get_backend(ep_group) == "gloo" else get_device_type()
+        selected_experts = torch.empty(0, dtype=torch.long, device=device)
     malformed_dtype = selected_experts.dtype not in {
         torch.int8,
         torch.int16,
@@ -736,8 +741,6 @@ def build_ep_balance_plan(
     }
     if malformed_dtype and _input_error is None:
         _input_error = TypeError("selected_experts must contain integer expert IDs.")
-    if ep_group is None:
-        raise ValueError("build_ep_balance_plan requires a real expert-parallel process group.")
     ep_size = dist.get_world_size(group=ep_group)
     ep_rank = dist.get_rank(group=ep_group)
     if ep_size <= 1:
@@ -801,7 +804,8 @@ def build_ep_balance_plan(
         physical = plan.selected_physical_experts
         host_routing = (
             (physical, planning_selected)
-            if _retain_host_routing and selected_experts.device.type == "npu" and plan.replicas
+            if _retain_host_routing
+            and (selected_experts.is_cuda or (selected_experts.device.type == "npu" and plan.replicas))
             else None
         )
         plan = replace(
@@ -829,7 +833,8 @@ class _Qwen3_5MoEEPLoadBalancer:
             ep_group=self.ep_group,
             max_replicas_per_rank=self.max_replicas_per_rank,
             _input_error=_input_error,
-            _retain_host_routing=self.optimize_memory,
+            _retain_host_routing=self.optimize_memory
+            or (isinstance(selected_experts, torch.Tensor) and selected_experts.is_cuda),
         )
 
 

@@ -15,6 +15,7 @@
 
 """Backend-neutral balanced-EP validation and physical telemetry."""
 
+from dataclasses import replace
 from typing import Any
 
 import torch
@@ -152,6 +153,9 @@ def _validate_ep_balance_dispatch(
     # gate/up send has already been issued.
     _validate_executor_plan(gate_up_proj, plan, ep_group)
     _validate_executor_plan(down_proj, plan, ep_group)
+    if plan.selected_physical_experts.is_cuda and plan._host_routing is not None:
+        # The CUDA executor needs only device routing after validation.
+        return replace(plan, _host_routing=None)
     return plan
 
 

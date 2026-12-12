@@ -51,6 +51,7 @@ sys.path.insert(0, os.environ["VEOMNI_REPO_ROOT"])
 
 from tests.train_scripts.train_vlm_test import TestVLMTrainer
 from veomni.arguments import parse_args
+from veomni.models.transformers.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeExperts
 from veomni.trainer.callbacks import Callback
 from veomni.trainer.vlm_trainer import VeOmniVLMArguments
 from veomni.utils.moe_router_replay import get_active_replay, set_active_replay
@@ -211,6 +212,14 @@ class EnvelopeLogSink(Callback):
 def main():
     args = parse_args(VeOmniVLMArguments)
     trainer = TestVLMTrainer(args)
+    experts = [
+        module for module in trainer.base.model.model.modules() if isinstance(module, Qwen3_5MoeExperts)
+    ]
+    if not experts:
+        raise RuntimeError("Expected Qwen3.5-MoE expert modules in the wrapped model")
+    enabled = args.train.moe_ep_load_balance.enabled
+    if any((module._veomni_ep_load_balancer is not None) != enabled for module in experts):
+        raise RuntimeError(f"EP balance controller attachment does not match enabled={enabled}")
     trainer.base.logdictsave_callback = EnvelopeLogSink(
         trainer.base,
         os.environ["VEOMNI_EP_BALANCE_RUN_LABEL"],
@@ -253,11 +262,11 @@ def _require_accelerators() -> None:
         unsupported = []
         for index in range(_REQUIRED_DEVICES):
             major, minor = torch_device.get_device_capability(index)
-            if (major, minor) < (7, 0):
+            if (major, minor) < (8, 0):
                 unsupported.append(f"device {index} has {major}.{minor}")
         if unsupported:
             _prerequisite_unavailable(
-                "Qwen3.5-MoE EP balance E2E requires compute capability >= 7.0 "
+                "Qwen3.5-MoE EP balance E2E requires compute capability >= 8.0 "
                 f"on all 4 CUDA devices; {', '.join(unsupported)}"
             )
         requirements = tuple((name, name) for name in ("triton", "fla", "flash_attn", "liger_kernel"))

@@ -26,6 +26,11 @@ from veomni.utils import device
 pytestmark = pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
 
 
+@pytest.fixture(autouse=True)
+def _without_mlu(monkeypatch):
+    monkeypatch.setattr("veomni.utils.import_utils.is_torch_mlu_available", lambda: False)
+
+
 def _supported_moe_implementation():
     return "fused_npu" if device.IS_NPU_AVAILABLE else "fused_triton"
 
@@ -257,6 +262,17 @@ def test_moe_ep_load_balance_requires_full_training():
 def test_moe_ep_load_balance_requires_fsdp2():
     with pytest.raises(ValueError, match="fsdp_mode='fsdp2'"):
         _arguments(enabled=True, fsdp_mode="ddp")
+
+
+def test_moe_ep_load_balance_requires_wrapping_in_fsdp2_mode():
+    args = _arguments(enabled=False)
+    args.model.accelerator.fsdp_config.extra_parallel_only = True
+    args.model.accelerator.fsdp_config.mixed_precision.enable = False
+    args.__post_init__()
+
+    args.train.moe_ep_load_balance.enabled = True
+    with pytest.raises(ValueError, match="extra_parallel_only=False"):
+        args.__post_init__()
 
 
 def test_moe_ep_load_balance_rejects_hsdp(monkeypatch):
