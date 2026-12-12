@@ -327,11 +327,12 @@ class MoERouterMonitor:
             if mid not in self._layer_order:
                 self._layer_order.append(mid)
             self._counts[mid] = torch.zeros(self.num_experts, dtype=torch.long, device=router_indices.device)
-        counts = torch.bincount(
-            router_indices.reshape(-1).to(torch.long),
-            minlength=self.num_experts,
-        )
-        self._counts[mid] += counts.detach()
+        indices = router_indices.reshape(-1).to(torch.long)
+        if indices.is_cuda:
+            # Router IDs are bounded; fixed-size accumulation avoids bincount's size readback.
+            self._counts[mid].scatter_add_(0, indices, torch.ones_like(indices))
+        else:
+            self._counts[mid] += torch.bincount(indices, minlength=self.num_experts)
 
     @staticmethod
     def _validate_nonnegative_integer(name: str, value: int) -> int:
@@ -563,10 +564,11 @@ class MoERouterMonitor:
 
         Rows sum to 1.0. Issues one CUDA sync via the host transfer.
         """
-        matrix, ep_balance, _ = self._collect_interval_snapshot()
-        if matrix.numel() != 0:
-            matrix, _ = self._prepare_snapshot_for_format(matrix, ep_balance)
-            self._commit_interval(current_step)
+        matrix = self._stack_and_reduce()
+        if matrix.numel() == 0:
+            return matrix.float()
+        matrix, _ = self._prepare_snapshot_for_format(matrix, None)
+        self._commit_interval(current_step)
         return matrix
 
     @staticmethod
@@ -746,18 +748,16 @@ class MoERouterMonitor:
             caption = f"Steps {start}-{end}"
 
         fig, ax = plt.subplots(figsize=(max(8, load_matrix.shape[1] * 0.1), max(4, load_matrix.shape[0] * 0.2)))
-        im = ax.imshow(load_matrix.numpy(), aspect="auto", cmap="YlOrRd")
-        ax.set_xlabel("Expert Index")
-        ax.set_ylabel("MoE Layer Index")
-        ax.set_title(f"MoE Expert Load Distribution ({caption})")
-        fig.colorbar(im, ax=ax, label="Normalized Token Frequency")
-        fig.tight_layout()
-
-        buf = io.BytesIO()
         try:
-            fig.savefig(buf, format="png", dpi=100)
-            plt.close(fig)
-            buf.seek(0)
-            return Image.open(buf).copy()
+            im = ax.imshow(load_matrix.numpy(), aspect="auto", cmap="YlOrRd")
+            ax.set_xlabel("Expert Index")
+            ax.set_ylabel("MoE Layer Index")
+            ax.set_title(f"MoE Expert Load Distribution ({caption})")
+            fig.colorbar(im, ax=ax, label="Normalized Token Frequency")
+            fig.tight_layout()
+            with io.BytesIO() as buf:
+                fig.savefig(buf, format="png", dpi=100)
+                buf.seek(0)
+                return Image.open(buf).copy()
         finally:
-            buf.close()
+            plt.close(fig)

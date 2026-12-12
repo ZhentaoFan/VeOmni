@@ -187,20 +187,62 @@ def test_pause_resume_gates_accumulation():
 
 
 @pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
-def test_get_load_matrix_resets_counts():
+def test_get_load_matrix_resets_counts(monkeypatch):
     monitor, model = _make_monitor_and_attach()
     try:
         model.router0.set_next_indices(torch.zeros(4, 2, dtype=torch.long))
         model.router1.set_next_indices(torch.zeros(4, 2, dtype=torch.long))
         model(torch.zeros(4, 8))
+        monitor.record_ep_balance(0, (8, 0), (4, 4), 1, 4)
+
+        def unexpected_physical_collection(*args, **kwargs):
+            pytest.fail("Logical load matrix must not collect physical telemetry")
+
+        monkeypatch.setattr(monitor, "_resolve_interval_ep_rank_size", unexpected_physical_collection)
         _ = monitor.get_load_matrix(current_step=5)
         for c in monitor._counts.values():
             assert c.sum().item() == 0, "counts must be zeroed after get_load_matrix"
+        assert not monitor._ep_rank_loads_before
         # Step range bookkeeping.
         assert monitor._last_step_range[1] == 5
         assert monitor._accumulate_start_step == 6
     finally:
         set_active_monitor(None)
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec())
+def test_cuda_monitor_counts_repeated_routes_without_bincount(monkeypatch):
+    from tests.ops.utils import require_nvidia_cuda
+
+    require_nvidia_cuda()
+    monitor = MoERouterMonitor(num_experts=4)
+    router = nn.Identity()
+    indices = torch.tensor([[0, 1], [1, 1], [3, 0]], device=get_device_type())
+
+    def unexpected_bincount(*args, **kwargs):
+        pytest.fail("CUDA router counting must use a fixed-size accumulation")
+
+    monkeypatch.setattr(torch, "bincount", unexpected_bincount)
+    monitor.record(router, indices[:0])
+    monitor.record(router, indices)
+    monitor.record(router, indices)
+    torch.testing.assert_close(monitor._counts[id(router)], torch.tensor([4, 6, 0, 2], device=indices.device))
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+def test_heatmap_releases_figure_on_save_failure(monkeypatch):
+    plt = pytest.importorskip("matplotlib.pyplot")
+    from matplotlib.figure import Figure
+
+    def fail_save(*args, **kwargs):
+        raise OSError("heatmap save failed")
+
+    before = plt.get_fignums()
+    monkeypatch.setattr(Figure, "savefig", fail_save)
+    monitor = MoERouterMonitor(num_experts=4)
+    with pytest.raises(OSError, match="heatmap save failed"):
+        monitor.build_heatmap_image(torch.zeros(1, 4))
+    assert plt.get_fignums() == before
 
 
 @pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))

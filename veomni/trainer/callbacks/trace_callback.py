@@ -134,8 +134,8 @@ class MoERouterMonitorCallback(Callback):
                 start, end = self.monitor._last_step_range
                 wandb_metrics[k] = wandb.Image(v, caption=f"Steps {start}-{end}")
             if wandb_metrics:
-                # The following WandbTraceCallback commits the scalar payload
-                # for this same step; keep the image write in that open row.
+                # Keep the image in the open step row that WandbTraceCallback
+                # also writes its scalars to.
                 wandb.log(wandb_metrics, step=state.global_step, commit=False)
 
         start, end = self.monitor._last_step_range
